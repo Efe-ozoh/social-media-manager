@@ -5,6 +5,12 @@
  * tested without Next's request object or any rendering.
  */
 
+import {
+  DEFAULT_SLIDE_STYLE,
+  cloneSlideStyle,
+  parseSlideStyle,
+  type SlideStyle,
+} from "./slide-style";
 import type { SplitContentType } from "./splitter";
 import { isUnsplashImageUrl } from "./unsplash";
 
@@ -36,6 +42,8 @@ export type PreviewRequest = {
   language: string | null;
   background: PreviewBackground | null;
   usePhotoBehindCode: boolean;
+  /** Validated body/code/title style; the stock style when omitted. */
+  style: SlideStyle;
 };
 
 export type PreviewParseResult =
@@ -102,6 +110,13 @@ export function parsePreviewRequest(body: unknown): PreviewParseResult {
     usePhotoBehindCode = record.usePhotoBehindCode;
   }
 
+  let style = cloneSlideStyle(DEFAULT_SLIDE_STYLE);
+  if (record.style !== undefined) {
+    const parsed = parseSlideStyle(record.style);
+    if (!parsed.ok) return fail(400, parsed.error);
+    style = parsed.value;
+  }
+
   let background: PreviewBackground | null = null;
   if (record.background !== undefined && record.background !== null) {
     const raw = asRecord(record.background);
@@ -127,7 +142,7 @@ export function parsePreviewRequest(body: unknown): PreviewParseResult {
 
   return {
     ok: true,
-    value: { text, contentType, language, background, usePhotoBehindCode },
+    value: { text, contentType, language, background, usePhotoBehindCode, style },
   };
 }
 

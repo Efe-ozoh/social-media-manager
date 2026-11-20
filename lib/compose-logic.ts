@@ -19,6 +19,12 @@ import {
 } from "./publisher-limits";
 import { MAX_CODE_CHARS, MAX_TEXT_CHARS } from "./preview-request";
 import type { PlatformStatus } from "./platform-status";
+import {
+  DEFAULT_SLIDE_STYLE,
+  canonicalStyle,
+  cloneSlideStyle,
+  type SlideStyle,
+} from "./slide-style";
 
 export const COMPOSE_PLATFORMS = ["linkedin", "telegram"] as const;
 export const SHARED_CAPTION_LIMIT = MAX_CAPTION_CHARS;
@@ -64,6 +70,8 @@ export type ComposeDraft = {
   scheduleLocal: string;
   targets: Record<ComposePlatform, boolean>;
   captionOverrides: Record<ComposePlatform, string>;
+  /** Body/code/title styling; starts from the saved default style. */
+  style: SlideStyle;
 };
 
 export function emptyComposeDraft(): ComposeDraft {
@@ -85,6 +93,7 @@ export function emptyComposeDraft(): ComposeDraft {
     scheduleLocal: "",
     targets: { linkedin: false, telegram: false },
     captionOverrides: { linkedin: "", telegram: "" },
+    style: cloneSlideStyle(DEFAULT_SLIDE_STYLE),
   };
 }
 
@@ -314,6 +323,9 @@ export function buildComposePayload(
     bg_credit_caption: photo ? draft.creditCaption : true,
     source: draft.source,
     ai_prompt: draft.aiPrompt.trim() || null,
+    // The whole style travels with the post: the renderer never re-derives it
+    // from a default that may have changed since.
+    style: draft.style,
     targets: selectedPlatforms(draft).map((platform) => ({
       platform,
       caption_override:
@@ -398,6 +410,7 @@ export function draftFingerprint(draft: ComposeDraft): string {
     overrides: COMPOSE_PLATFORMS.map(
       (platform) => draft.captionOverrides[platform],
     ),
+    style: canonicalStyle(draft.style),
   });
 }
 

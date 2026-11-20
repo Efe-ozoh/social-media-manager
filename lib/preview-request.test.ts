@@ -4,6 +4,7 @@ import {
   MAX_TEXT_CHARS,
   parsePreviewRequest,
 } from "./preview-request";
+import { DEFAULT_SLIDE_STYLE } from "./slide-style";
 
 function expectError(body: unknown, status: number, fragment?: string) {
   const result = parsePreviewRequest(body);
@@ -24,6 +25,7 @@ describe("parsePreviewRequest", () => {
       language: null,
       background: null,
       usePhotoBehindCode: false,
+      style: DEFAULT_SLIDE_STYLE,
     });
   });
 

@@ -12,6 +12,7 @@ import {
 } from "@/lib/post-request";
 import { isUuid, POST_INCLUDE, serializePost } from "@/lib/post-view";
 import { getPrisma } from "@/lib/prisma";
+import { styleFromStored } from "@/lib/slide-style";
 import {
   deleteStaleImages,
   renderPost,
@@ -79,6 +80,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     currentScheduledAt: existing.scheduledAt,
     currentTextOnly: existing.textOnly,
     currentCaption: existing.caption,
+    currentStyle: styleFromStored(existing.styleJson),
     currentTargets: existing.targets.map((target) => ({
       platform: target.platform as PlatformName,
       captionOverride: target.captionOverride,
@@ -138,6 +140,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
               bgAuthorUrl: update.background
                 ? update.background.bgAuthorUrl
                 : existing.bgAuthorUrl,
+              style: update.style ?? styleFromStored(existing.styleJson),
             },
             store,
             {
@@ -226,6 +229,9 @@ async function savePostUpdate(
   if (update.aiPrompt !== undefined) data.aiPrompt = update.aiPrompt;
   if (update.status !== undefined) data.status = update.status;
   if (update.scheduledAt !== undefined) data.scheduledAt = update.scheduledAt;
+  if (update.style !== undefined) {
+    data.styleJson = update.style as unknown as Prisma.InputJsonValue;
+  }
   if (update.usePhotoBehindCode !== undefined) {
     data.usePhotoBehindCode = update.usePhotoBehindCode;
   }

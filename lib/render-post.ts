@@ -28,6 +28,13 @@ import {
   type BackgroundImage,
 } from "./renderer";
 import { splitSlides, type SplitContentType } from "./splitter";
+import {
+  DEFAULT_SLIDE_STYLE,
+  canonicalStyle,
+  splitterConfigForStyle,
+  styleFromStored,
+  type SlideStyle,
+} from "./slide-style";
 import { fetchBackgroundImage } from "./unsplash";
 
 /** One row of post_media, minus the post id the caller adds. */
@@ -49,6 +56,8 @@ export type RenderablePost = {
   bgUrl: string | null;
   bgAuthorName: string | null;
   bgAuthorUrl: string | null;
+  /** Fonts, sizes, colours and the title block; defaults to the stock style. */
+  style?: SlideStyle;
 };
 
 export type RenderPostOptions = {
@@ -77,8 +86,10 @@ export type RenderPostResult = {
  * Bumped when the splitter/renderer output changes, so old blobs get cleaned.
  * 2: slides are uploaded as JPEG (`.jpg`) instead of PNG, because Instagram
  * documents JPEG as the only image format it accepts.
+ * 3: the slide style (fonts, sizes, weight, italic, colours, title block)
+ *    became part of the fingerprint and of the layout itself.
  */
-const RENDER_VERSION = 2;
+const RENDER_VERSION = 3;
 
 /**
  * Renders and uploads one post. `store` is injected so tests (and callers
@@ -90,10 +101,14 @@ export async function renderPost(
   options: RenderPostOptions = {},
 ): Promise<RenderPostResult> {
   const text = textForPost(post);
+  const style = post.style ?? DEFAULT_SLIDE_STYLE;
+  // The splitter measures characters with the chosen font and weight, and
+  // subtracts the title block from the capacity of the slides that show it.
   const split = splitSlides({
     text,
     contentType: post.contentType,
     language: post.language,
+    config: splitterConfigForStyle(style, post.contentType),
   });
 
   // The carousel cap is also the storage/publish ceiling; `tooLong` warns.
@@ -105,7 +120,11 @@ export async function renderPost(
     slides.length > 0
       ? await renderSlidesJpeg(
           { ...split, slides },
-          { background, usePhotoBehindCode: options.usePhotoBehindCode },
+          {
+            background,
+            usePhotoBehindCode: options.usePhotoBehindCode,
+            style,
+          },
         )
       : [];
 
@@ -115,6 +134,7 @@ export async function renderPost(
     language: split.language,
     backgroundUrl: background ? post.bgUrl : null,
     usePhotoBehindCode: options.usePhotoBehindCode === true,
+    style: canonicalStyle(style),
   });
   const prefix = postKeyPrefix(post.id);
 
@@ -224,6 +244,7 @@ export async function renderPostForStorage(
       bgUrl: post.bgUrl,
       bgAuthorName: post.bgAuthorName,
       bgAuthorUrl: post.bgAuthorUrl,
+      style: styleFromStored(post.styleJson),
     },
     options.store ?? createImageStore(),
     {
@@ -265,6 +286,7 @@ function renderFingerprint(input: {
   language: string | null;
   backgroundUrl: string | null;
   usePhotoBehindCode: boolean;
+  style: string;
 }): string {
   return createHash("sha256")
     .update(JSON.stringify({ version: RENDER_VERSION, ...input }))

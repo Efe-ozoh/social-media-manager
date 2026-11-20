@@ -12,6 +12,7 @@ import {
   SLIDE_WIDTH,
   type BackgroundImage,
 } from "@/lib/renderer";
+import { splitterConfigForStyle } from "@/lib/slide-style";
 import { splitSlides } from "@/lib/splitter";
 import { fetchBackgroundImage } from "@/lib/unsplash";
 
@@ -78,7 +79,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: parsed.error }, { status: parsed.status });
   }
 
-  const { text, contentType, language, background, usePhotoBehindCode } = parsed.value;
+  const { text, contentType, language, background, usePhotoBehindCode, style } =
+    parsed.value;
 
   // A photo that cannot be fetched falls back to the solid card: preview must
   // never fail because of a background.
@@ -96,13 +98,18 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const split = splitSlides({ text, contentType, language });
+    const split = splitSlides({
+      text,
+      contentType,
+      language,
+      config: splitterConfigForStyle(style, contentType),
+    });
     const slides = split.slides.slice(0, split.config.carouselCap);
     const pngs =
       slides.length > 0
         ? await renderSlidesPng(
             { ...split, slides },
-            { background: photo, usePhotoBehindCode },
+            { background: photo, usePhotoBehindCode, style },
           )
         : [];
 

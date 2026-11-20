@@ -7,7 +7,7 @@ import {
   type ImageStore,
 } from "./image-store";
 import { getPrisma } from "./prisma";
-import { bundledFontsAvailable } from "./renderer";
+import { bundledFontsStatus } from "./renderer";
 
 export const HEALTH_CHECK_NAMES = [
   "database",
@@ -106,11 +106,16 @@ async function checkSharp(): Promise<HealthCheck> {
   }
 }
 
-async function checkFonts(): Promise<HealthCheck> {
+/**
+ * Exported for its test: it names the first missing file, which is a bundled
+ * font file name (never a path outside the package or a secret).
+ */
+export async function checkFonts(): Promise<HealthCheck> {
   try {
-    return (await bundledFontsAvailable())
-      ? { ok: true, message: "Bundled fonts were found." }
-      : { ok: false, message: "Bundled fonts are missing." };
+    const status = await bundledFontsStatus();
+    return status.ok
+      ? { ok: true, message: `Bundled fonts were found (${status.fileCount} files).` }
+      : { ok: false, message: `Bundled font file is missing: ${status.missing}.` };
   } catch {
     return { ok: false, message: "Bundled font check failed." };
   }

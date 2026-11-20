@@ -21,6 +21,12 @@ import {
   type PlatformName,
 } from "./platforms";
 import { LINKEDIN_MAX_CAPTION, TELEGRAM_MAX_TEXT } from "./publisher-limits";
+import {
+  DEFAULT_SLIDE_STYLE,
+  cloneSlideStyle,
+  parseSlideStyle,
+  type SlideStyle,
+} from "./slide-style";
 import type { SplitContentType } from "./splitter";
 import { isUnsplashDownloadUrl, isUnsplashImageUrl } from "./unsplash";
 
@@ -74,6 +80,8 @@ export type PostCreateInput = {
   status: PostStatus;
   scheduledAt: Date | null;
   background: PostBackgroundInput;
+  /** Body, code and title styling; always the full, validated object. */
+  style: SlideStyle;
   /** Off by default: code cards keep their solid theme behind a photo. */
   usePhotoBehindCode: boolean;
   /** On by default: automated posts append the photographer's credit. */
@@ -96,6 +104,7 @@ export type PostUpdateInput = {
   status?: PostStatus;
   scheduledAt?: Date | null;
   background?: PostBackgroundInput;
+  style?: SlideStyle;
   usePhotoBehindCode?: boolean;
   creditCaption?: boolean;
   targets?: PostTargetInput[];
@@ -117,7 +126,18 @@ export type UpdateParseOptions = ParseOptions & {
   currentTextOnly?: boolean;
   currentCaption?: string;
   currentTargets?: PostTargetInput[];
+  /** The stored style, so a partial style updates only what it sends. */
+  currentStyle?: SlideStyle;
 };
+
+/** Validates `style` against the stock style (or a stored one). */
+function parseStyleField(
+  value: unknown,
+  base: SlideStyle,
+): SlideStyle | { error: string } {
+  const parsed = parseSlideStyle(value, base);
+  return parsed.ok ? parsed.value : { error: parsed.error };
+}
 
 function fail<T>(status: 400 | 413, error: string): PostParseResult<T> {
   return { ok: false, status, error };
@@ -591,6 +611,13 @@ export function parsePostCreate(
   const targets = parseTargets(pick(record, "targets"), options.env ?? process.env);
   if (!Array.isArray(targets)) return fail(targets.status, targets.error);
 
+  const styleField = parseStyleField(
+    pick(record, "style") === undefined ? {} : pick(record, "style"),
+    cloneSlideStyle(DEFAULT_SLIDE_STYLE),
+  );
+  if ("error" in styleField) return fail(400, styleField.error);
+  const style = styleField;
+
   if (textOnly) {
     const tooLong = checkTextOnlyCaption(caption, targets);
     if (tooLong) return fail(tooLong.status, tooLong.error);
@@ -613,6 +640,7 @@ export function parsePostCreate(
       status: finalStatus,
       scheduledAt,
       background,
+      style,
       usePhotoBehindCode: behindCode ?? false,
       creditCaption: credit ?? true,
       targets,
@@ -764,6 +792,15 @@ export function parsePostUpdate(
     update.background = background;
   }
 
+  if (has(record, "style")) {
+    const style = parseStyleField(
+      pick(record, "style"),
+      options.currentStyle ?? DEFAULT_SLIDE_STYLE,
+    );
+    if ("error" in style) return fail(400, style.error);
+    update.style = style;
+  }
+
   const behindCode = parseOptionalBoolean(
     pick(record, "use_photo_behind_code", "usePhotoBehindCode"),
   );
@@ -813,6 +850,9 @@ export function changesRenderedContent(update: PostUpdateInput): boolean {
     update.code !== undefined ||
     update.language !== undefined ||
     update.background !== undefined ||
+    // Fonts, sizes, colours and the title all change the rendered pixels and
+    // the splitter's capacity.
+    update.style !== undefined ||
     // Whether a photo sits behind a code card changes the rendered pixels.
     update.usePhotoBehindCode !== undefined
   );

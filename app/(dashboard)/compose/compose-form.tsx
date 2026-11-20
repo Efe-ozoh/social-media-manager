@@ -33,7 +33,14 @@ import {
 } from "@/lib/compose-logic";
 import { photoCreditLine } from "@/lib/background-credit";
 import type { PlatformStatus } from "@/lib/platform-status";
+import {
+  DEFAULT_SLIDE_STYLE,
+  cloneSlideStyle,
+  styleFromStored,
+  type SlideStyle,
+} from "@/lib/slide-style";
 import { EMPTY_PREVIEW, SlidePreview, type PreviewState } from "./slide-preview";
+import { StyleEditor } from "./style-editor";
 import { TextPreview } from "./text-preview";
 
 const LANGUAGE_OPTIONS = [
@@ -139,6 +146,7 @@ type ApiPost = {
   carouselMode: string;
   status: string;
   scheduledAt: string | null;
+  style: unknown;
   usePhotoBehindCode: boolean;
   creditCaption: boolean;
   source: string;
@@ -232,6 +240,7 @@ function draftFromPost(post: ApiPost, timeZone: string): ComposeDraft {
     creditCaption: post.creditCaption !== false,
     source: post.source === "ai" ? "ai" : "manual",
     aiPrompt: post.aiPrompt ?? "",
+    style: styleFromStored(post.style ?? null),
     scheduleLocal: utcToLocalDateTime(post.scheduledAt, timeZone),
     targets: {
       linkedin: platforms.has("linkedin"),
@@ -246,6 +255,25 @@ function draftFromPost(post: ApiPost, timeZone: string): ComposeDraft {
 
 async function readJson(response: Response): Promise<unknown> {
   return response.json().catch(() => null);
+}
+
+/**
+ * The saved default style, used to start a new post. A failure is not fatal:
+ * the stock style is a valid starting point and saving still works.
+ */
+async function fetchDefaultStyle(): Promise<SlideStyle> {
+  try {
+    const response = await fetch("/api/settings/style", { cache: "no-store" });
+    if (!response.ok) return cloneSlideStyle(DEFAULT_SLIDE_STYLE);
+    const data = await readJson(response);
+    const raw =
+      typeof data === "object" && data !== null
+        ? (data as { style?: unknown }).style
+        : null;
+    return styleFromStored(raw ?? null);
+  } catch {
+    return cloneSlideStyle(DEFAULT_SLIDE_STYLE);
+  }
 }
 
 function apiError(data: unknown, fallback: string): string {
@@ -500,13 +528,16 @@ export function ComposeForm({ postId }: { postId: string | null }) {
             linkedin: available.some((status) => status.platform === "linkedin"),
             telegram: available.some((status) => status.platform === "telegram"),
           };
-          setBaseline(
-            draftFingerprint({ ...emptyComposeDraft(), targets }),
-          );
-          setDraft((current) => ({ ...current, targets }));
+          // The default style arrives with the first draft, so a fresh page
+          // never flashes the stock style or reports a false unsaved change.
+          const style = await fetchDefaultStyle();
+          if (!alive) return;
+          const next: ComposeDraft = { ...emptyComposeDraft(), targets, style };
+          setBaseline(draftFingerprint(next));
+          setDraft(next);
         }
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (!alive) return;
         setStatuses([]);
         setStatusLoaded(true);
@@ -517,7 +548,11 @@ export function ComposeForm({ postId }: { postId: string | null }) {
         );
         if (!postId && !initializedTargets.current) {
           initializedTargets.current = true;
-          setBaseline(draftFingerprint(emptyComposeDraft()));
+          const style = await fetchDefaultStyle();
+          if (!alive) return;
+          const next: ComposeDraft = { ...emptyComposeDraft(), style };
+          setBaseline(draftFingerprint(next));
+          setDraft(next);
         }
       });
 
@@ -694,6 +729,7 @@ export function ComposeForm({ postId }: { postId: string | null }) {
                 }
               : null,
             usePhotoBehindCode: draft.usePhotoBehindCode,
+            style: draft.style,
           }),
         });
         const data = await readJson(response);
@@ -741,6 +777,7 @@ export function ComposeForm({ postId }: { postId: string | null }) {
     draft.contentType,
     draft.language,
     draft.usePhotoBehindCode,
+    draft.style,
     previewBackgroundUrl,
     previewBackgroundAuthor,
     previewBackgroundAuthorUrl,
@@ -1739,6 +1776,13 @@ export function ComposeForm({ postId }: { postId: string | null }) {
                 </div>
               ) : null}
             </Card>
+          ) : null}
+
+          {!draft.textOnly ? (
+            <StyleEditor
+              style={draft.style}
+              onChange={(style) => update("style", style)}
+            />
           ) : null}
 
           <Card

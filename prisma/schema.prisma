@@ -115,6 +115,9 @@ model Post {
   // The Unsplash id whose download has already been reported; a different id
   // means the photo changed after tracking and needs its own report.
   bgDownloadTracked  String?     @map("bg_download_tracked") @db.VarChar(64)
+  // Slide style (body, code and title settings) as one validated JSON object;
+  // NULL renders with the stock style. See lib/slide-style.ts.
+  styleJson       Json?          @map("style_json")
   // Off by default: code cards stay solid unless the owner opts in.
   usePhotoBehindCode Boolean     @default(false) @map("use_photo_behind_code")
   // On by default: automated posts append "Photo by {name} on Unsplash".
@@ -132,6 +135,16 @@ model Post {
   // Dispatch query: scheduled posts that are due.
   @@index([status, scheduledAt])
   @@map("posts")
+}
+
+/// One row (id = 1) holding the owner's default slide style. "Save as default"
+/// on the Compose page writes it; new posts start from it.
+model AppSettings {
+  id         Int      @id
+  slideStyle Json     @map("slide_style")
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("app_settings")
 }
 
 /// One row per UTC day. The AI routes increment this atomically so

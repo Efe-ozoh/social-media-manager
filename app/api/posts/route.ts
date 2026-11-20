@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { readJsonBody } from "@/lib/api-body";
 import { trackBackgroundForPost } from "@/lib/background-tracking";
 import { createImageStore, keyFromPublicUrl } from "@/lib/image-store";
@@ -53,6 +54,7 @@ export async function POST(request: NextRequest) {
           bgUrl: input.background.bgUrl,
           bgAuthorName: input.background.bgAuthorName,
           bgAuthorUrl: input.background.bgAuthorUrl,
+          style: input.style,
         },
         store,
         { usePhotoBehindCode: input.usePhotoBehindCode },
@@ -79,6 +81,7 @@ export async function POST(request: NextRequest) {
         aiPrompt: input.aiPrompt,
         status: input.status,
         scheduledAt: input.scheduledAt,
+        styleJson: input.style as unknown as Prisma.InputJsonValue,
         ...input.background,
         usePhotoBehindCode: input.usePhotoBehindCode,
         bgCreditCaption: input.creditCaption,

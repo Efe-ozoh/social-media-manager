@@ -56,6 +56,8 @@ export type PostRecord = {
   bgColor: string | null;
   bgDownloadLocation: string | null;
   bgDownloadTracked: string | null;
+  /** Body/code/title style; NULL means the stock style. */
+  styleJson: unknown;
   usePhotoBehindCode: boolean;
   bgCreditCaption: boolean;
   source: string;
@@ -98,6 +100,7 @@ export function serializePost(post: PostRecord) {
       downloadLocation: post.bgDownloadLocation,
       downloadTracked: post.bgDownloadTracked,
     },
+    style: post.styleJson ?? null,
     usePhotoBehindCode: post.usePhotoBehindCode,
     creditCaption: post.bgCreditCaption,
     source: post.source,

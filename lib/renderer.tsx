@@ -30,11 +30,28 @@ import satori from "satori";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import { createHighlighter, type BundledLanguage, type Highlighter } from "shiki";
-import type {
-  ResolvedSplitterConfig,
-  Slide,
-  SplitContentType,
-  SplitResult,
+import {
+  FONTS,
+  fontFileName,
+  fontVariants,
+  type BundledFont,
+} from "./fonts";
+import {
+  DEFAULT_SLIDE_STYLE,
+  resolveTextColor,
+  titleBlockHeight,
+  titleMetrics,
+  titleShownOnSlide,
+  wrapTitle,
+  type SizeMode,
+  type SlideStyle,
+} from "./slide-style";
+import {
+  linesForSlide,
+  type ResolvedSplitterConfig,
+  type Slide,
+  type SplitContentType,
+  type SplitResult,
 } from "./splitter";
 
 /** SPEC section 8: fixed size 1080 x 1350 px (4:5) for all slides. */
@@ -53,9 +70,6 @@ export const SLIDE_JPEG_CONTENT_TYPE = "image/jpeg";
 
 const MONO_FAMILY = "Geist Mono";
 const SANS_FAMILY = "Geist Sans";
-
-const MONO_PKG = "@fontsource/geist-mono";
-const SANS_PKG = "@fontsource/geist-sans";
 
 /** Shiki theme for the dark code card. */
 const CODE_THEME = "github-dark";
@@ -107,22 +121,36 @@ const PHOTO_OVERLAY = "rgba(0, 0, 0, 0.55)";
 const PHOTO_TEXT_SHADOW = "0 2px 12px rgba(0, 0, 0, 0.6)";
 
 /**
- * Photo-safe colours: white ink on the overlay. Code keeps its Shiki palette
- * (only the muted line numbers are lifted), since colouring is its meaning.
+ * Colours for one slide. Text cards take their background and ink from the
+ * style; code cards keep their dark theme and Shiki palette. A photo wins over
+ * the background colour, and the ink falls back to white when it would not
+ * read against the overlay.
  */
-function resolveTheme(contentType: SplitContentType, usesPhoto: boolean): SlideTheme {
+function resolveTheme(
+  contentType: SplitContentType,
+  usesPhoto: boolean,
+  style: SlideStyle,
+): SlideTheme {
   const base = THEMES[contentType];
-  if (!usesPhoto) return base;
-  return contentType === "text"
-    ? { ...base, foreground: "#ffffff", muted: "rgba(255, 255, 255, 0.85)" }
-    : { ...base, muted: "#c9d1d9" };
+  if (contentType === "code") {
+    return usesPhoto ? { ...base, muted: "#c9d1d9" } : base;
+  }
+
+  const background = style.body.backgroundColor;
+  const foreground = resolveTextColor(style.body.textColor, background, usesPhoto);
+  return {
+    background,
+    foreground,
+    muted: foreground,
+    fontFamily: FONTS[style.body.fontFamily].family,
+  };
 }
 
 type SatoriFont = {
   name: string;
   data: Buffer;
   weight: 400 | 700;
-  style: "normal";
+  style: "normal" | "italic";
 };
 
 type ColoredToken = { content: string; color?: string };
@@ -132,37 +160,72 @@ type ColoredToken = { content: string; color?: string };
  * runtime. Resolving them through the bundler would make Turbopack try to
  * inline every candidate path (a computed require it cannot resolve).
  */
-function fontFile(pkg: string, file: string): string {
-  return path.join(process.cwd(), "node_modules", ...pkg.split("/"), "files", file);
+function fontFile(font: BundledFont, file: string): string {
+  return path.join(
+    process.cwd(),
+    "node_modules",
+    ...font.pkg.split("/"),
+    "files",
+    file,
+  );
 }
 
 let fontsPromise: Promise<SatoriFont[]> | undefined;
 
-/** Bundled font files — the SPEC forbids depending on system fonts. */
+/**
+ * Every real variant of every bundled family. Only variants that exist are
+ * loaded, so Satori can never fake a bold or an italic the font does not have.
+ */
 function getFonts(): Promise<SatoriFont[]> {
   fontsPromise ??= (async () => {
-    const specs: { pkg: string; file: string; name: string; weight: 400 | 700 }[] = [
-      { pkg: MONO_PKG, file: "geist-mono-latin-400-normal.woff2", name: MONO_FAMILY, weight: 400 },
-      { pkg: MONO_PKG, file: "geist-mono-latin-700-normal.woff2", name: MONO_FAMILY, weight: 700 },
-      { pkg: SANS_PKG, file: "geist-sans-latin-400-normal.woff2", name: SANS_FAMILY, weight: 400 },
-      { pkg: SANS_PKG, file: "geist-sans-latin-700-normal.woff2", name: SANS_FAMILY, weight: 700 },
-    ];
-
-    return Promise.all(
-      specs.map(async (spec) => ({
-        name: spec.name,
-        weight: spec.weight,
-        style: "normal" as const,
-        data: await readFile(fontFile(spec.pkg, spec.file)),
-      })),
-    );
+    const loaded: SatoriFont[] = [];
+    for (const font of Object.values(FONTS)) {
+      for (const variant of fontVariants(font)) {
+        loaded.push({
+          name: font.family,
+          weight: variant.weight,
+          style: variant.style,
+          data: await readFile(fontFile(font, fontFileName(font, variant))),
+        });
+      }
+    }
+    return loaded;
   })();
   return fontsPromise;
 }
 
+export type BundledFontsStatus =
+  | { ok: true; fileCount: number }
+  | { ok: false; missing: string };
+
+/**
+ * Verifies every file the registry can ask Satori to load. A serverless build
+ * can trace a package the renderer never reads in development, so the health
+ * endpoint checks the real files rather than assuming node_modules is present.
+ * The missing entry is a plain file name from this package, which is safe to
+ * show in a health response.
+ */
+export async function bundledFontsStatus(): Promise<BundledFontsStatus> {
+  let fileCount = 0;
+
+  for (const font of Object.values(FONTS)) {
+    for (const variant of fontVariants(font)) {
+      const file = fontFileName(font, variant);
+      try {
+        await readFile(fontFile(font, file));
+      } catch {
+        return { ok: false, missing: file };
+      }
+      fileCount += 1;
+    }
+  }
+
+  return { ok: true, fileCount };
+}
+
 export async function bundledFontsAvailable(): Promise<boolean> {
   try {
-    return (await getFonts()).length === 4;
+    return (await bundledFontsStatus()).ok;
   } catch {
     return false;
   }
@@ -258,7 +321,15 @@ export type SlideRenderInput = {
   language: string | null;
   /** The splitter's resolved config, so layout and capacity always agree. */
   config: ResolvedSplitterConfig;
+  /** Body, code and title styling stored with the post. */
+  style: SlideStyle;
 } & SlideBackgroundOptions;
+
+/** Options shared by every render of a split. */
+export type SlideRenderOptions = SlideBackgroundOptions & {
+  /** Defaults to the stock style, so existing callers keep their look. */
+  style?: SlideStyle;
+};
 
 /**
  * The data URI for a usable background, or null to fall back to the solid
@@ -291,7 +362,7 @@ async function renderSlideWithBackground(
   backgroundSrc: string | null,
 ): Promise<Buffer> {
   const usesPhoto = backgroundSrc !== null;
-  const theme = resolveTheme(input.contentType, usesPhoto);
+  const theme = resolveTheme(input.contentType, usesPhoto, input.style);
   const isCode = input.contentType === "code";
   const tokens = isCode
     ? await tokensForSlide(input.slide, input.language, theme.foreground)
@@ -310,8 +381,9 @@ async function renderSlideWithBackground(
 /** Renders every slide of a split to PNG bytes, in slide order. */
 export async function renderSlidesPng(
   result: SplitResult,
-  options: SlideBackgroundOptions = {},
+  options: SlideRenderOptions = {},
 ): Promise<Buffer[]> {
+  const style = options.style ?? DEFAULT_SLIDE_STYLE;
   const pngs: Buffer[] = [];
   // Sequential: the first render warms up Satori's layout engine and Shiki.
   for (const [index, slide] of result.slides.entries()) {
@@ -324,6 +396,7 @@ export async function renderSlidesPng(
         contentType: result.contentType,
         language: result.language,
         config: result.config,
+        style,
         ...options,
       }),
     );
@@ -335,8 +408,13 @@ export async function renderSlidesPng(
  * The solid colour a card is drawn on. JPEG has no alpha channel, so this is
  * what a transparent pixel gets flattened onto.
  */
-export function slideBackgroundColor(contentType: SplitContentType): string {
-  return THEMES[contentType].background;
+export function slideBackgroundColor(
+  contentType: SplitContentType,
+  style: SlideStyle = DEFAULT_SLIDE_STYLE,
+): string {
+  return contentType === "code"
+    ? THEMES.code.background
+    : style.body.backgroundColor;
 }
 
 /**
@@ -359,7 +437,7 @@ export async function pngToJpeg(png: Buffer, background: string): Promise<Buffer
 /** Renders a single slide straight to the JPEG bytes that get uploaded. */
 export async function renderSlideJpeg(input: SlideRenderInput): Promise<Buffer> {
   const png = await renderSlidePng(input);
-  return pngToJpeg(png, slideBackgroundColor(input.contentType));
+  return pngToJpeg(png, slideBackgroundColor(input.contentType, input.style));
 }
 
 /**
@@ -369,10 +447,13 @@ export async function renderSlideJpeg(input: SlideRenderInput): Promise<Buffer> 
  */
 export async function renderSlidesJpeg(
   result: SplitResult,
-  options: SlideBackgroundOptions = {},
+  options: SlideRenderOptions = {},
 ): Promise<Buffer[]> {
   const pngs = await renderSlidesPng(result, options);
-  const background = slideBackgroundColor(result.contentType);
+  const background = slideBackgroundColor(
+    result.contentType,
+    options.style ?? DEFAULT_SLIDE_STYLE,
+  );
   return Promise.all(pngs.map((png) => pngToJpeg(png, background)));
 }
 
@@ -490,37 +571,170 @@ export function computePerSlideFont(
   return Math.max(2, Math.floor(size / 2) * 2);
 }
 
+/**
+ * The drawn body size for a text slide. "auto" grows sparse slides; the fixed
+ * modes scale the base size. Either way the result is bounded by the width of
+ * the longest line, so a run of wide glyphs can never leave the card — that
+ * bound is what keeps the renderer's overflow guarantee with user fonts.
+ */
+export function textFontSize(
+  slide: Slide,
+  config: ResolvedSplitterConfig,
+  sizeMode: SizeMode,
+): number {
+  const base =
+    sizeMode === "auto"
+      ? computePerSlideFont(slide, true, config)
+      : Math.round(config.fontSize);
+
+  const usableWidth =
+    config.slideWidth - config.horizontalPadding * 2 - config.lineNumberGutter;
+  const widestEm = slide.lines.reduce(
+    (max, line) => Math.max(max, lineEm(line.text)),
+    0,
+  );
+  const byWidth = widestEm > 0 ? usableWidth / widestEm : base;
+  const size = Math.min(base, byWidth);
+  return Math.max(2, Math.floor(size / 2) * 2);
+}
+
+/** Text cards scale with the slide unless a fixed size mode is chosen. */
+function bodyFontSize(input: SlideRenderInput): number {
+  const { slide, contentType, config, style } = input;
+  if (contentType === "text") {
+    return textFontSize(slide, config, style.body.sizeMode);
+  }
+  return Math.round(config.fontSize);
+}
+
+/**
+ * The optional title block: plain text wrapped to two lines, truncated with an
+ * ellipsis, with an optional divider underneath. It reserves the same height
+ * the splitter subtracted, so body capacity and drawn pixels always agree.
+ */
+function titleElement(
+  input: SlideRenderInput,
+  options: {
+    width: number;
+    offset: number;
+    backgroundColor: string;
+    usesPhoto: boolean;
+    textShadow: string | undefined;
+  },
+): ReactNode {
+  const { style, index } = input;
+  if (!titleShownOnSlide(style, index)) return null;
+
+  const title = style.title;
+  const font = FONTS[title.fontFamily];
+  const { size, lineHeight, averageEm } = titleMetrics(style);
+  const perLine = Math.max(1, Math.floor(options.width / (size * averageEm)));
+  const lines = wrapTitle(title.text, perLine);
+  const color = resolveTextColor(
+    title.color,
+    options.backgroundColor,
+    options.usesPhoto,
+  );
+  const centered = title.align === "center";
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        width: options.width,
+        height: titleBlockHeight(style),
+        marginLeft: options.offset,
+        alignItems: centered ? "center" : "flex-start",
+        flexShrink: 0,
+      }}
+    >
+      {lines.map((line, lineIndex) => (
+        <div
+          key={lineIndex}
+          style={{
+            display: "flex",
+            width: "100%",
+            justifyContent: centered ? "center" : "flex-start",
+            fontFamily: font.family,
+            fontSize: size,
+            lineHeight: `${lineHeight}px`,
+            fontWeight: title.weight === "bold" ? 700 : 400,
+            fontStyle: title.italic ? "italic" : "normal",
+            color,
+            whiteSpace: "pre",
+            textShadow: options.textShadow,
+          }}
+        >
+          {line}
+        </div>
+      ))}
+      {title.divider ? (
+        <div
+          style={{
+            display: "flex",
+            width: 120,
+            height: 4,
+            marginTop: 24,
+            background: color,
+            opacity: 0.45,
+            flexShrink: 0,
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function slideElement(
   input: SlideRenderInput,
   theme: SlideTheme,
   tokens: ColoredToken[][],
   backgroundSrc: string | null,
 ): ReactNode {
-  const { slide, index, slideCount, showIndicator, contentType, config } = input;
+  const { slide, index, slideCount, showIndicator, contentType, config, style } =
+    input;
   const isCode = contentType === "code";
   const usesPhoto = backgroundSrc !== null;
   const textShadow = usesPhoto ? PHOTO_TEXT_SHADOW : undefined;
-  const credit = usesPhoto ? (input.background?.attribution?.name?.trim() ?? "") : "";
+  const credit = usesPhoto
+    ? (input.background?.attribution?.name?.trim() ?? "")
+    : "";
 
-  // Per-slide font size: text slides can grow when they have little text.
-  const fontSize = computePerSlideFont(slide, !isCode, config);
+  // Per-slide font size: auto text slides can grow when they have little text.
+  const fontSize = bodyFontSize(input);
   // Keep the config's own line-height ratio as the font scales.
   const lineHeight = Math.round(fontSize * (config.lineHeight / config.fontSize));
 
-  const actualLinesOnSlide = Math.min(
-    slide.lines.length,
-    Math.floor((config.slideHeight - config.verticalPadding) / lineHeight),
-  );
+  // The same capacity the splitter used, title reservation included.
+  const capacity = linesForSlide(config, index);
+  const actualLinesOnSlide = Math.min(slide.lines.length, capacity);
+
+  const titleHeight = titleShownOnSlide(style, index)
+    ? titleBlockHeight(style)
+    : 0;
+  const bodyArea = config.slideHeight - config.verticalPadding - titleHeight;
   const usedHeight = actualLinesOnSlide * lineHeight;
-  const remainingHeight = config.slideHeight - config.verticalPadding - usedHeight;
-  const verticalOffset = Math.max(0, Math.round(remainingHeight / 2));
+  const verticalOffset = Math.max(0, Math.round((bodyArea - usedHeight) / 2));
 
   const padSide = config.horizontalPadding / 2;
-  // Same usable width the splitter sized lines against.
   const usableWidth =
     config.slideWidth - config.horizontalPadding * 2 - config.lineNumberGutter;
   const blockWidth = isCode ? config.lineNumberGutter + usableWidth : usableWidth;
   const blockOffset = (config.slideWidth - padSide * 2 - blockWidth) / 2;
+  // Code text starts after the gutter, so the title aligns with the text, not
+  // with the line numbers.
+  const titleOffset = isCode ? blockOffset + config.lineNumberGutter : blockOffset;
+
+  const bodyFont = isCode
+    ? FONTS[style.code.fontFamily]
+    : FONTS[style.body.fontFamily];
+  const bodyWeight = isCode ? style.code.weight : style.body.weight;
+  const bodyItalic = isCode ? style.code.italic : style.body.italic;
+  // A photo covers the card colour either way; the colour still has to match
+  // what JPEG flattening composites any alpha onto.
+  const cardBackground = theme.background;
+  const titleBackground = isCode ? theme.background : style.body.backgroundColor;
 
   const rows = slide.lines.map((line, lineIndex) => (
     <div
@@ -555,8 +769,10 @@ function slideElement(
       <div
         style={{
           whiteSpace: "pre",
-          fontFamily: theme.fontFamily,
+          fontFamily: bodyFont.family,
           fontSize,
+          fontWeight: bodyWeight === "bold" ? 700 : 400,
+          fontStyle: bodyItalic ? "italic" : "normal",
           color: theme.foreground,
           flexShrink: 0,
           textShadow,
@@ -580,9 +796,9 @@ function slideElement(
       style={{
         width: config.slideWidth,
         height: config.slideHeight,
-        background: theme.background,
+        background: cardBackground,
         color: theme.foreground,
-        fontFamily: theme.fontFamily,
+        fontFamily: bodyFont.family,
         fontSize,
         display: "flex",
         flexDirection: "column",
@@ -631,6 +847,13 @@ function slideElement(
           boxSizing: "border-box",
         }}
       >
+        {titleElement(input, {
+          width: usableWidth,
+          offset: titleOffset,
+          backgroundColor: titleBackground,
+          usesPhoto,
+          textShadow,
+        })}
         <div
           style={{
             display: "flex",

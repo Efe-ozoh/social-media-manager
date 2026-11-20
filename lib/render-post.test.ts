@@ -13,6 +13,7 @@ import {
   renderPost,
   type RenderablePost,
 } from "./render-post";
+import { DEFAULT_SLIDE_STYLE, cloneSlideStyle } from "./slide-style";
 
 const POST_ID = "11111111-1111-4111-8111-111111111111";
 const BASE_URL = "http://localhost:3000";
@@ -156,6 +157,29 @@ describe("renderPost", () => {
         // documented ceiling rather than merely underneath it.
         expect(bytes.byteLength).toBeLessThan(COMFORTABLE_IMAGE_BYTES);
       }
+    },
+    60_000,
+  );
+
+  it(
+    "includes the slide style in the render fingerprint",
+    async () => {
+      const store = new MemoryStore();
+      const base = post();
+
+      const first = await renderPost(base, store);
+      const same = await renderPost(base, store);
+
+      const styled = cloneSlideStyle(DEFAULT_SLIDE_STYLE);
+      styled.body.weight = "bold";
+      styled.body.fontFamily = "lora";
+      styled.title.text = "Styled title";
+      const different = await renderPost({ ...base, style: styled }, store);
+
+      // Same content and style reuses the same keys; any style change does not.
+      expect(same.media[0].url).toBe(first.media[0].url);
+      expect(different.media[0].url).not.toBe(first.media[0].url);
+      expect(different.staleKeys).toEqual([]);
     },
     60_000,
   );

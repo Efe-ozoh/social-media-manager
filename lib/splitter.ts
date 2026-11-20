@@ -20,6 +20,8 @@
  *     defaults to a larger proportional font (see STYLE_DEFAULTS).
  */
 
+import { averageEmFor, FONTS, type FontId, type FontWeightName } from "./fonts";
+
 export type SplitContentType = "text" | "code";
 
 export type SplitterConfig = {
@@ -42,6 +44,14 @@ export type SplitterConfig = {
    * 0.6 for monospace code cards, ~0.5 for proportional text cards.
    */
   charAspectRatio?: number;
+  /** Body font whose average widths drive the character capacity. */
+  fontFamily?: FontId;
+  /** Bold glyphs are wider, so the estimate is larger for the bold weight. */
+  fontWeight?: FontWeightName;
+  /** Height in px the title block reserves on slides where it is shown. */
+  titleHeight?: number;
+  /** When true only the first slide carries the title. */
+  titleOnFirstSlideOnly?: boolean;
   /** Tab stop width in columns. Default 4. */
   tabWidth?: number;
   /** Lines to look back for a preferred break. SPEC default 8. */
@@ -62,6 +72,10 @@ const SHARED_DEFAULTS = {
   tabWidth: 4,
   lookback: 8,
   carouselCap: 10,
+  fontFamily: "inter",
+  fontWeight: "normal",
+  titleHeight: 0,
+  titleOnFirstSlideOnly: false,
 } as const;
 
 /**
@@ -112,6 +126,10 @@ export type SplitResult = {
   config: ResolvedSplitterConfig;
   /** floor((slideHeight - verticalPadding) / lineHeight) */
   linesPerSlide: number;
+  /** Capacity on slide 0, which is smaller when the title is shown there. */
+  firstSlideLinesPerSlide: number;
+  /** Capacity on slides that show the title (equals linesPerSlide without one). */
+  linesPerSlideWithTitle: number;
   /** floor((slideWidth - 2 * horizontalPadding - lineNumberGutter) / (fontSize * charAspectRatio)) */
   charCapacity: number;
 };
@@ -140,6 +158,19 @@ export function splitSlides(input: SplitInput): SplitResult {
     (config.slideHeight - config.verticalPadding) / config.lineHeight,
     "linesPerSlide",
   );
+  // The title block takes vertical space, so a slide that shows it holds fewer
+  // lines. With `showOn: "first"` only slide 0 is reduced, which means the
+  // first slide can hold fewer lines than the rest.
+  const linesPerSlideWithTitle =
+    config.titleHeight > 0
+      ? toCapacity(
+          (config.slideHeight - config.verticalPadding - config.titleHeight) /
+            config.lineHeight,
+          "linesPerSlideWithTitle",
+        )
+      : linesPerSlide;
+  const firstSlideLinesPerSlide =
+    config.titleHeight > 0 ? linesPerSlideWithTitle : linesPerSlide;
   const usableWidth =
     config.slideWidth - config.horizontalPadding * 2 - config.lineNumberGutter;
   const charCapacity = toCapacity(
@@ -162,13 +193,15 @@ export function splitSlides(input: SplitInput): SplitResult {
     language: input.language ?? null,
     config,
     linesPerSlide,
+    firstSlideLinesPerSlide,
+    linesPerSlideWithTitle,
     charCapacity,
   };
 
   if (empty) return result;
 
   const slides = fillSlides(entries, {
-    linesPerSlide,
+    capacityForSlide: (index) => linesForSlide(config, index),
     lookback: config.lookback,
     contentType,
   });
@@ -184,15 +217,32 @@ function resolveConfig(
   contentType: SplitContentType,
   provided: SplitterConfig,
 ): ResolvedSplitterConfig {
-  const overrides: Record<string, number> = {};
+  const overrides: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(provided)) {
     if (value !== undefined) overrides[key] = value;
   }
-  const config = {
+  const config: ResolvedSplitterConfig = {
     ...SHARED_DEFAULTS,
     ...STYLE_DEFAULTS[contentType],
-    ...overrides,
-  } as ResolvedSplitterConfig;
+    ...(overrides as Partial<ResolvedSplitterConfig>),
+  };
+
+  // Font and weight decide the average glyph width. An explicit
+  // charAspectRatio still wins, so existing callers and tests keep working.
+  if (provided.charAspectRatio === undefined) {
+    config.charAspectRatio = averageEmFor(config.fontFamily, config.fontWeight);
+  }
+  if (!FONTS[config.fontFamily]) {
+    throw new RangeError(`splitter config: unknown font "${config.fontFamily}"`);
+  }
+  if (config.fontWeight !== "normal" && config.fontWeight !== "bold") {
+    throw new RangeError(
+      `splitter config: fontWeight must be "normal" or "bold"`,
+    );
+  }
+  if (!(config.titleHeight >= 0) || !Number.isFinite(config.titleHeight)) {
+    throw new RangeError("splitter config: titleHeight must not be negative");
+  }
 
   const positiveKeys: (keyof ResolvedSplitterConfig)[] = [
     "slideWidth",
@@ -204,7 +254,7 @@ function resolveConfig(
     "carouselCap",
   ];
   for (const key of positiveKeys) {
-    if (!(config[key] > 0)) {
+    if (!((config[key] as number) > 0)) {
       throw new RangeError(`splitter config: ${key} must be greater than 0`);
     }
   }
@@ -214,7 +264,7 @@ function resolveConfig(
     "lineNumberGutter",
   ];
   for (const key of nonNegativeKeys) {
-    if (!(config[key] >= 0)) {
+    if (!((config[key] as number) >= 0)) {
       throw new RangeError(`splitter config: ${key} must not be negative`);
     }
   }
@@ -333,15 +383,47 @@ function wrapLine(line: string, capacity: number, wordWrap: boolean): string[] {
   return chunks;
 }
 
+/**
+ * How many lines a given slide holds. Slides showing the title reserve its
+ * height; the others use the full body area.
+ */
+export function linesForSlide(
+  config: ResolvedSplitterConfig,
+  index: number,
+): number {
+  if (config.titleHeight <= 0) {
+    return toCapacity(
+      (config.slideHeight - config.verticalPadding) / config.lineHeight,
+      "linesPerSlide",
+    );
+  }
+  const showsTitle = index === 0 || !config.titleOnFirstSlideOnly;
+  return showsTitle
+    ? toCapacity(
+        (config.slideHeight - config.verticalPadding - config.titleHeight) /
+          config.lineHeight,
+        "linesPerSlideWithTitle",
+      )
+    : toCapacity(
+        (config.slideHeight - config.verticalPadding) / config.lineHeight,
+        "linesPerSlide",
+      );
+}
+
 function fillSlides(
   entries: Entry[],
-  options: { linesPerSlide: number; lookback: number; contentType: SplitContentType },
+  options: {
+    capacityForSlide: (index: number) => number;
+    lookback: number;
+    contentType: SplitContentType;
+  },
 ): Slide[] {
-  const { linesPerSlide, lookback, contentType } = options;
+  const { capacityForSlide, lookback, contentType } = options;
   const slides: Slide[] = [];
   let start = 0;
 
   while (start < entries.length) {
+    const linesPerSlide = capacityForSlide(slides.length);
     const hasMore = entries.length - start > linesPerSlide;
     // SPEC rule 3: only a full slide chooses between a preferred break and a
     // hard split; the last slide simply takes what is left (SPEC rule 2).

@@ -24,6 +24,9 @@ export const dynamic = "force-dynamic";
  * is enforced by proxy.ts.
  */
 export async function POST(request: NextRequest) {
+  // TEMPORARY: host only, never the full URL or the password.
+  console.log("DB host:", new URL(process.env.DATABASE_URL!.trim()).host);
+
   const body = await readJsonBody(request);
   if (!body.ok) {
     return NextResponse.json({ error: body.error }, { status: body.status });
@@ -105,7 +108,8 @@ export async function POST(request: NextRequest) {
         },
       },
     });
-  } catch {
+  } catch (e) {
+    console.error("POST /api/posts db failure:", e);
     // The post was never saved, so its newly uploaded slides are orphans.
     // Delete only what this attempt wrote; nothing older is in scope.
     await deleteStaleImages(mediaKeys(rendered?.media ?? []), store);

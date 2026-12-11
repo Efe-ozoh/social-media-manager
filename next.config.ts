@@ -10,6 +10,20 @@ const nextConfig: NextConfig = {
   // config lists the exact registry packages; lib/font-tracing.test.ts fails
   // if a bundled font is left out.
   outputFileTracingIncludes: fontTracingIncludes(),
+  // A service worker is only useful when the browser re-checks it, otherwise
+  // an update can be a day late. The file keeps its own version and only
+  // takes over when the user accepts.
+  async headers() {
+    return [
+      {
+        source: "/sw.js",
+        headers: [
+          { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
+          { key: "Service-Worker-Allowed", value: "/" },
+        ],
+      },
+    ];
+  },
   turbopack: {
     rules: {
       "*.css": {

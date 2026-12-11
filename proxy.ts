@@ -12,12 +12,30 @@ export const PUBLIC_PATHS = [
   "/api/auth/linkedin/callback",
   "/api/auth/meta/callback",
   "/api/cron/dispatch",
+  // PWA plumbing: the browser fetches these without a session and before the
+  // user logs in. None of them contain private data.
+  "/manifest.webmanifest",
+  "/sw.js",
+  "/offline",
+  "/icons",
 ];
+
+/** Paths that match only their own URL; a child path stays private. */
+const EXACT_ONLY = new Set(["/manifest.webmanifest", "/sw.js", "/offline"]);
+
+/** True when the path needs no session. Exported so the test drives it. */
+export function isPublicPath(pathname: string): boolean {
+  return PUBLIC_PATHS.some((path) => {
+    if (pathname === path) return true;
+    if (EXACT_ONLY.has(path)) return false;
+    return pathname.startsWith(`${path}/`);
+  });
+}
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  if (PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`))) {
+  if (isPublicPath(pathname)) {
     return NextResponse.next();
   }
 

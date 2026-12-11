@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { beforeAll, describe, expect, it } from "vitest";
-import { PUBLIC_PATHS, proxy } from "./proxy";
+import { PUBLIC_PATHS, isPublicPath, proxy } from "./proxy";
 
 /**
  * Every new Phase 5b page and route must stay behind login (SPEC section 12).
@@ -26,11 +26,7 @@ const PROTECTED = [
   "/api/platforms/telegram",
 ] as const;
 
-function isPublic(pathname: string): boolean {
-  return PUBLIC_PATHS.some(
-    (path) => pathname === path || pathname.startsWith(`${path}/`),
-  );
-}
+const isPublic = isPublicPath;
 
 describe("proxy", () => {
   it("keeps the posts, export, retry and accounts routes private", () => {
@@ -64,6 +60,28 @@ describe("proxy", () => {
       "/api/auth/linkedin/callback",
       "/api/auth/meta/callback",
       "/api/cron/dispatch",
+      "/manifest.webmanifest",
+      "/sw.js",
+      "/offline",
+      "/icons",
     ]);
+  });
+
+  it("lets the service worker, manifest and offline page load without a session", () => {
+    const pwa = [
+      "/sw.js",
+      "/manifest.webmanifest",
+      "/offline",
+      "/icons/icon-192.png",
+    ];
+
+    for (const path of pwa) {
+      expect(isPublic(path)).toBe(true);
+    }
+
+    // The PWA must not open a hole anywhere else.
+    for (const path of ["/compose", "/api/settings/style", "/offline/secret"]) {
+      expect(isPublic(path)).toBe(false);
+    }
   });
 });
